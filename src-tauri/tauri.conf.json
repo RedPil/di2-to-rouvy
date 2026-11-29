@@ -1,0 +1,71 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Di2 to ROUVY",
+  "version": "0.1.0",
+  "identifier": "com.redpilstudio.di2-to-rouvy",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Di2 to ROUVY",
+        "width": 960,
+        "height": 680,
+        "minWidth": 780,
+        "minHeight": 580,
+        "resizable": true,
+        "visible": true,
+        "center": true,
+        "backgroundColor": "#F7F7F5"
+      },
+      {
+        "label": "hud",
+        "title": "Di2 to ROUVY HUD",
+        "url": "index.html#/hud",
+        "width": 248,
+        "height": 46,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "resizable": false,
+        "visible": false,
+        "shadow": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: https://asset.localhost data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Red Pil Studio",
+    "shortDescription": "Shimano Di2 D-Fly BLE to ROUVY virtual shifting bridge",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": [
+      "icons/tray-connected.png",
+      "icons/tray-warning.png",
+      "icons/tray-error.png"
+    ],
+    "createUpdaterArtifacts": false,
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

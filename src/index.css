@@ -1,0 +1,304 @@
+@import "tailwindcss";
+
+/* ============================================================================
+ * Di2 to ROUVY — Option A: Clean Native Adaptive Theme
+ * Light Mode default (:root) + True Neutral Dark Mode (html.dark)
+ * Zero navy cast, zero neon glows, high readability at 2m trainer distance.
+ * ============================================================================ */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg-canvas: #f7f7f5;
+  --bg-card: #ffffff;
+  --bg-elevated: #f0f0ec;
+  --border-subtle: #e2e2dc;
+  --border-strong: #cccccc;
+
+  /* Text (>= 6.5:1 muted contrast on light surfaces) */
+  --text-primary: #171717;
+  --text-secondary: #4a4a4a;
+  --text-muted: #595959;
+
+  /* Single disciplined cobalt accent */
+  --accent: #0066cc;
+  --accent-hover: #0052a3;
+  --accent-soft: #ebf3fc;
+  --accent-border: #b3d4f5;
+
+  /* Disciplined directional shift cues */
+  --shift-down: #0066cc;
+  --shift-down-bg: #ebf3fc;
+  --shift-down-border: #99c4f0;
+  --shift-up: #c2410c;
+  --shift-up-bg: #fff1eb;
+  --shift-up-border: #f0b9a1;
+  --shortcut: #334155;
+  --shortcut-bg: #f1f3f5;
+  --shortcut-border: #cbd2d9;
+
+  /* Semantic status & alerts */
+  --status-connected: #16a34a;
+  --status-connected-bg: #ecfdf3;
+  --status-connected-border: #86efac;
+  --status-connected-text: #166534;
+
+  --status-warning: #d97706;
+  --status-warning-bg: #fef7e6;
+  --status-warning-border: #f0c05a;
+  --status-warning-text: #854d0e;
+
+  --status-error: #dc2626;
+  --status-error-bg: #fef2f2;
+  --status-error-border: #f3a6a6;
+  --status-error-text: #991b1b;
+
+  /* Adaptive STI Handlebar SVG Hardware Tokens (Light Studio) */
+  --svg-backdrop: #f4f4f1;
+  --svg-frame-top: #d6d6d0;
+  --svg-frame-mid: #e6e6e1;
+  --svg-bar-top: #52555a;
+  --svg-bar-mid: #3a3d42;
+  --svg-bar-bot: #27292d;
+  --svg-bar-stroke: #2c2f34;
+  --svg-bar-highlight: #a8adb5;
+  --svg-stem-fill: #24262a;
+  --svg-stem-stroke: #4c5058;
+  --svg-stem-text: #d4d7dc;
+  --svg-tape-shadow: rgba(0, 0, 0, 0.14);
+  --svg-tape-a: #36383d;
+  --svg-tape-b: #4e5158;
+  --svg-tape-c: #2e3035;
+  --svg-tape-rib: #7c8089;
+  --svg-hood-a: #4c5057;
+  --svg-hood-b: #34373d;
+  --svg-hood-c: #25272b;
+  --svg-hood-stroke: #222428;
+  --svg-hood-trim: #b8bcc4;
+  --svg-blade-a: #464a52;
+  --svg-blade-b: #2e3137;
+  --svg-blade-c: #1d1f23;
+  --svg-blade-stroke: #26282d;
+  --svg-chrome-a: #f3f4f6;
+  --svg-chrome-b: #aeb4be;
+  --svg-outer-a: #5e636d;
+  --svg-outer-b: #444850;
+  --svg-outer-c: #31343b;
+  --svg-inner-a: #8a909b;
+  --svg-inner-b: #686d77;
+  --svg-inner-c: #4c5058;
+  --svg-paddle-stroke: #32353b;
+  --svg-ridge: #eef0f3;
+  --svg-cap-fill: #1f2125;
+  --svg-label-muted: #595959;
+
+  /* Typography */
+  --font-sans: "Segoe UI Variable", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+}
+
+html.dark {
+  color-scheme: dark;
+
+  /* True Neutral Charcoal Surfaces (zero navy tint) */
+  --bg-canvas: #121315;
+  --bg-card: #1a1c1f;
+  --bg-elevated: #23262b;
+  --border-subtle: #2c3037;
+  --border-strong: #3b4049;
+
+  /* Text (>= 5.8:1 muted contrast on dark surfaces) */
+  --text-primary: #f2f2f0;
+  --text-secondary: #b0b5bd;
+  --text-muted: #949aa3;
+
+  /* Single disciplined cobalt accent */
+  --accent: #4da3ff;
+  --accent-hover: #70b5ff;
+  --accent-soft: #1a2736;
+  --accent-border: #2c4a6e;
+
+  /* Disciplined directional shift cues */
+  --shift-down: #4da3ff;
+  --shift-down-bg: #1a2736;
+  --shift-down-border: #2f547e;
+  --shift-up: #f97316;
+  --shift-up-bg: #2a1d15;
+  --shift-up-border: #6c3a1e;
+  --shortcut: #d4d7dd;
+  --shortcut-bg: #262930;
+  --shortcut-border: #434853;
+
+  /* Semantic status & alerts */
+  --status-connected: #22c55e;
+  --status-connected-bg: #14281d;
+  --status-connected-border: #22543d;
+  --status-connected-text: #86efac;
+
+  --status-warning: #f59e0b;
+  --status-warning-bg: #292113;
+  --status-warning-border: #6d4f16;
+  --status-warning-text: #fcd34d;
+
+  --status-error: #ef4444;
+  --status-error-bg: #2b1718;
+  --status-error-border: #76262a;
+  --status-error-text: #fca5a5;
+
+  /* Adaptive STI Handlebar SVG Hardware Tokens (Neutral Matte Dark) */
+  --svg-backdrop: #16181b;
+  --svg-frame-top: #2b2e34;
+  --svg-frame-mid: #202227;
+  --svg-bar-top: #4b4f57;
+  --svg-bar-mid: #32353b;
+  --svg-bar-bot: #212327;
+  --svg-bar-stroke: #494d55;
+  --svg-bar-highlight: #b8bdc6;
+  --svg-stem-fill: #17191c;
+  --svg-stem-stroke: #454952;
+  --svg-stem-text: #9fa5af;
+  --svg-tape-shadow: rgba(0, 0, 0, 0.55);
+  --svg-tape-a: #1e2024;
+  --svg-tape-b: #32353c;
+  --svg-tape-c: #191b1f;
+  --svg-tape-rib: #5a5f69;
+  --svg-hood-a: #454952;
+  --svg-hood-b: #2e3137;
+  --svg-hood-c: #1f2125;
+  --svg-hood-stroke: #565b65;
+  --svg-hood-trim: #b0b5bd;
+  --svg-blade-a: #454952;
+  --svg-blade-b: #2a2d33;
+  --svg-blade-c: #181a1e;
+  --svg-blade-stroke: #545963;
+  --svg-chrome-a: #e5e7eb;
+  --svg-chrome-b: #9ca3af;
+  --svg-outer-a: #4c515b;
+  --svg-outer-b: #343840;
+  --svg-outer-c: #24272d;
+  --svg-inner-a: #6a707c;
+  --svg-inner-b: #4a4f59;
+  --svg-inner-c: #32363e;
+  --svg-paddle-stroke: #696f7b;
+  --svg-ridge: #d1d5db;
+  --svg-cap-fill: #16181b;
+  --svg-label-muted: #949aa3;
+}
+
+@theme {
+  --color-canvas: var(--bg-canvas);
+  --color-card: var(--bg-card);
+  --color-elevated: var(--bg-elevated);
+  --color-border-subtle: var(--border-subtle);
+  --color-accent: var(--accent);
+  --color-shift-down: var(--shift-down);
+  --color-shift-up: var(--shift-up);
+  --color-connected: var(--status-connected);
+  --color-warning: var(--status-warning);
+  --color-danger: var(--status-error);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+/* Transparent root override for the frameless Mini-HUD window (#/hud) */
+html.hud-window,
+html.hud-window body,
+html.hud-window #root {
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle crisp shift kick animations (no neon glow) */
+@keyframes shift-kick-down {
+  0% {
+    transform: translateY(-4px);
+    opacity: 0.6;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes shift-kick-up {
+  0% {
+    transform: translateY(4px);
+    opacity: 0.6;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.animate-shift-down {
+  animation: shift-kick-down 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-shift-up {
+  animation: shift-kick-up 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Tactile keycap styling (13px minimum) */
+.keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.85rem;
+  padding: 0.15rem 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 0.375rem;
+}
+
+/* Native subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Focus rings using single cobalt accent */
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
