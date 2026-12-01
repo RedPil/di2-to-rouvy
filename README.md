@@ -4,6 +4,10 @@ Windows desktop app that connects **Shimano Di2 D-Fly** Bluetooth levers and hoo
 
 Built with **Tauri v2** (Pure Rust Windows BLE + keyboard input) and **React + TypeScript + Tailwind CSS**.
 
+![Di2 to ROUVY — Interactive STI Handlebar Mapper](docs/screenshots/buttons.png)
+
+![Di2 to ROUVY — Live Ride View](docs/screenshots/ride.png)
+
 ## Features
 
 - **3-Step Setup Guide** — Groupset-aware E-Tube checklist (including 105 Di2 `ST-R7170`), Windows Bluetooth pairing (`000000` PIN), live button detection, ROUVY permission check, and safe + live shift testing.
