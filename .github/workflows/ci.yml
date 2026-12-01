@@ -6,6 +6,13 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify-windows:
     name: Build & Test (Windows)
@@ -23,14 +30,24 @@ jobs:
           cache-dependency-path: "package-lock.json"
 
       - name: Setup Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --component clippy
+          rustup default stable
+          rustc --version
+          cargo --version
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: actions/cache@v6
         with:
-          workspaces: "src-tauri -> target"
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: ${{ runner.os }}-ci-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-ci-cargo-
 
       - name: Install frontend dependencies
         run: npm ci
