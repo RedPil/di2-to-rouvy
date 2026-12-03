@@ -45,6 +45,8 @@ cd src-tauri
 cargo test
 ```
 
+See [RELEASING.md](RELEASING.md) for version bumping and publishing releases.
+
 ## Notes
 
 Built with AI assistance (Google Antigravity) and tested on real Shimano Di2 hardware with ROUVY on Windows.

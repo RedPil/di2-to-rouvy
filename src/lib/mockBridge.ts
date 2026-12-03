@@ -1,4 +1,5 @@
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { version as appVersion } from "../../package.json";
 import {
   DEFAULT_TARGET_PROCESS,
   DI2_BUTTON_CHAR_UUIDS,
@@ -625,7 +626,7 @@ export class MockBridge {
 
   exportDiagnosticBundle(): DiagnosticBundle {
     return {
-      appVersion: "0.2.0",
+      appVersion,
       osVersion: "Windows 11 (Preview)",
       generatedAtMs: Date.now(),
       bridgeState: this.getBridgeState(),

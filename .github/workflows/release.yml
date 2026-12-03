@@ -5,6 +5,21 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump (choose 'none' for a dry-run build without releasing)"
+        type: choice
+        required: true
+        default: "patch"
+        options:
+          - patch
+          - minor
+          - major
+          - none
+      version:
+        description: "Optional exact version override (e.g. 0.3.0) — overrides bump choice"
+        type: string
+        required: false
 
 permissions:
   contents: write
@@ -17,6 +32,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -24,6 +41,38 @@ jobs:
           node-version: "24"
           cache: "npm"
           cache-dependency-path: "package-lock.json"
+
+      - name: Bump version for release
+        id: bump
+        if: github.event_name == 'workflow_dispatch' && (inputs.version != '' || inputs.bump != 'none')
+        shell: pwsh
+        env:
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:GITHUB_REF_NAME -ne "main") {
+            throw "Automated releases must be run from the 'main' branch (got '$env:GITHUB_REF_NAME')."
+          }
+
+          $trimmed = if ($env:INPUT_VERSION) { $env:INPUT_VERSION.Trim() } else { "" }
+          $target = if ($trimmed) { $trimmed } else { $env:INPUT_BUMP }
+
+          npm version $target --no-git-tag-version
+          if ($LASTEXITCODE -ne 0) {
+            throw "npm version failed."
+          }
+
+          $conf = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $version = $conf.version
+          $tag = "v$version"
+
+          $existing = git tag -l $tag
+          if ($existing -eq $tag) {
+            throw "Tag '$tag' already exists on origin."
+          }
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Setup Rust stable toolchain
         shell: pwsh
@@ -56,7 +105,7 @@ jobs:
       - name: Run Rust unit tests & clippy
         working-directory: src-tauri
         run: |
-          cargo test
+          cargo test --locked
           cargo clippy --all-targets -- -D warnings
 
       - name: Build Windows NSIS installer & standalone executable
@@ -103,13 +152,36 @@ jobs:
             release-artifacts/*.exe
             release-artifacts/SHA256SUMS.txt
 
+      - name: Commit & push release bump and tag
+        if: steps.bump.outputs.tag != ''
+        shell: pwsh
+        env:
+          BUMP_TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          $tag = $env:BUMP_TAG
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw "git add failed." }
+
+          git commit -m "chore: release $tag"
+          if ($LASTEXITCODE -ne 0) { throw "git commit failed." }
+
+          git tag $tag
+          if ($LASTEXITCODE -ne 0) { throw "git tag failed." }
+
+          git push origin HEAD:main $tag
+          if ($LASTEXITCODE -ne 0) { throw "git push failed." }
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || steps.bump.outputs.tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          BUMP_TAG: ${{ steps.bump.outputs.tag }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = if ($env:BUMP_TAG) { $env:BUMP_TAG } else { $env:GITHUB_REF_NAME }
           $files = Get-ChildItem -Path "release-artifacts" -File | ForEach-Object { $_.FullName }
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
