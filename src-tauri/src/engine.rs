@@ -9,7 +9,7 @@
 //! - Hardware-free `simulate_button_event` running through the exact real dispatcher & event pipeline
 //! - Mini-HUD visibility, click-through, and scale/opacity control
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -38,6 +38,7 @@ const SHIFT_QUEUE_CAPACITY: usize = 32;
 const STALE_EVENT_THRESHOLD: Duration = Duration::from_millis(500);
 const BLE_TEARDOWN_TIMEOUT: Duration = Duration::from_millis(2500);
 const BLE_LISTEN_JOIN_TIMEOUT: Duration = Duration::from_millis(2200);
+const SLEEP_DISCONNECT_QUIET_SECS: u64 = 60;
 const HUD_MOVE_DEBOUNCE: Duration = Duration::from_millis(450);
 const BASE_HUD_WIDTH: f64 = 248.0;
 const BASE_HUD_HEIGHT: f64 = 46.0;
@@ -72,6 +73,11 @@ pub struct BridgeEngine {
     bridge_runner: Mutex<Option<BridgeRunner>>,
     shift_tx: mpsc::Sender<QueuedShiftEvent>,
     connected_flag: Arc<AtomicBool>,
+    last_activity_ms: AtomicU64,
+    window_signal: Arc<win32_input::WindowWatchSignal>,
+    idle_notify: Arc<Notify>,
+    watched_target_pids: Arc<std::sync::Mutex<HashSet<u32>>>,
+    elevated_exit_recheck_pending: Arc<AtomicBool>,
     used_indoor_paddle_mode: AtomicBool,
     pending_hud_pos: Arc<std::sync::Mutex<Option<[i32; 2]>>>,
     hud_pos_seq: Arc<AtomicU64>,
@@ -118,6 +124,11 @@ impl BridgeEngine {
             bridge_runner: Mutex::new(None),
             shift_tx,
             connected_flag: Arc::new(AtomicBool::new(false)),
+            last_activity_ms: AtomicU64::new(now_ms()),
+            window_signal: Arc::new(win32_input::WindowWatchSignal::new()),
+            idle_notify: Arc::new(Notify::new()),
+            watched_target_pids: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            elevated_exit_recheck_pending: Arc::new(AtomicBool::new(false)),
             used_indoor_paddle_mode: AtomicBool::new(started_in_indoor_mode),
             pending_hud_pos: Arc::new(std::sync::Mutex::new(None)),
             hud_pos_seq: Arc::new(AtomicU64::new(0)),
@@ -146,32 +157,98 @@ impl BridgeEngine {
             }
         });
 
-        // 2. Foreground window & proactive UIPI health watcher
+        // 2. Event-driven foreground window, ROUVY lifecycle & UIPI health watcher (0% idle CPU)
         let engine_health = Arc::clone(self);
         let app_health = app.clone();
         tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(750));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut first_pass = true;
             loop {
-                interval.tick().await;
-                let (target_proc, focus_guard) = {
-                    let cfg = engine_health.get_config();
-                    (cfg.target_process_name, cfg.rouvy_focus_guard)
-                };
-                let new_health = tokio::task::spawn_blocking(move || {
-                    win32_input::inspect_target_window_health(&target_proc, focus_guard)
-                })
-                .await;
+                if first_pass {
+                    first_pass = false;
+                } else {
+                    engine_health.window_signal.notified().await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
 
-                if let Ok(health) = new_health {
-                    engine_health.update_target_health(&app_health, health);
+                let had_destroy = engine_health.window_signal.take_saw_destroy();
+                let _ = engine_health
+                    .refresh_target_health_live(&app_health, had_destroy)
+                    .await;
+            }
+        });
+
+        // 2b. Single one-shot idle-disconnect timer (sleeps once for the remaining timeout, 0% CPU)
+        let engine_idle = Arc::clone(self);
+        let app_idle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let idle_mins = engine_idle.get_config().idle_disconnect_mins;
+                let st = engine_idle.get_bridge_state();
+                let bridge_running = engine_idle.is_bridge_running().await;
+                let elapsed = engine_idle.idle_elapsed();
+
+                match compute_next_idle_disconnect_wait(
+                    idle_mins,
+                    bridge_running,
+                    st.target_health.rouvy_running,
+                    st.echo_only_mode,
+                    elapsed,
+                ) {
+                    None => {
+                        engine_idle.idle_notify.notified().await;
+                    }
+                    Some(wait) if wait.is_zero() => {
+                        // Safeguard: verify ROUVY isn't actually open before disconnecting (in case a Win32 hook was missed).
+                        let fresh_health =
+                            engine_idle.refresh_target_health_live(&app_idle, false).await;
+                        if fresh_health.as_ref().is_some_and(|h| h.rouvy_running) {
+                            tracing::debug!(
+                                "Idle disconnect cancelled — live check confirmed ROUVY is running."
+                            );
+                            continue;
+                        }
+
+                        let idle_mins_now = engine_idle.get_config().idle_disconnect_mins;
+                        let st_now = engine_idle.get_bridge_state();
+                        let bridge_running_now = engine_idle.is_bridge_running().await;
+                        let elapsed_now = engine_idle.idle_elapsed();
+                        if compute_next_idle_disconnect_wait(
+                            idle_mins_now,
+                            bridge_running_now,
+                            st_now.target_health.rouvy_running,
+                            st_now.echo_only_mode,
+                            elapsed_now,
+                        ) != Some(Duration::ZERO)
+                        {
+                            continue;
+                        }
+
+                        tracing::info!(
+                            "Auto-disconnecting Di2 bridge after {} min idle (ROUVY not running).",
+                            idle_mins_now
+                        );
+                        let _ = engine_idle
+                            .stop_bridge_with_reason(
+                                &app_idle,
+                                Some(format!(
+                                    "Auto-disconnected after {idle_mins_now} min idle (ROUVY not running). Wake Di2 and click Reconnect when ready."
+                                )),
+                            )
+                            .await;
+                    }
+                    Some(wait) => {
+                        tokio::select! {
+                            _ = tokio::time::sleep(wait) => {}
+                            _ = engine_idle.idle_notify.notified() => {}
+                        }
+                    }
                 }
             }
         });
 
-        // 3. Windows WM_POWERBROADCAST sleep/resume watcher for clean BLE recovery
+        // 3. Windows system watcher (WM_POWERBROADCAST sleep/resume + SHELLHOOK/SetWinEventHook)
         let (power_tx, mut power_rx) = mpsc::unbounded_channel::<PowerEvent>();
-        win32_input::spawn_power_watcher(power_tx);
+        win32_input::spawn_system_watcher(power_tx, Arc::clone(&self.window_signal));
         let engine_power = Arc::clone(self);
         let app_power = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -287,6 +364,17 @@ impl BridgeEngine {
         )
     }
 
+    fn touch_activity(&self) {
+        self.last_activity_ms.store(now_ms(), Ordering::SeqCst);
+        self.idle_notify.notify_one();
+    }
+
+    fn idle_elapsed(&self) -> Duration {
+        Duration::from_millis(
+            now_ms().saturating_sub(self.last_activity_ms.load(Ordering::SeqCst)),
+        )
+    }
+
     /// Clear `echo_only_mode` (e.g. whenever the main cockpit window hides to tray) so
     /// shifts are never silently swallowed after closing the wizard or mapper to tray.
     pub fn clear_echo_only_mode(&self, app: &AppHandle<Wry>) {
@@ -301,12 +389,17 @@ impl BridgeEngine {
             false
         };
         if was_enabled {
+            self.touch_activity();
             self.emit_state(app);
         }
     }
 
     pub async fn is_bridge_running(&self) -> bool {
-        self.bridge_runner.lock().await.is_some()
+        self.bridge_runner
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|r| !r.stop_flag.load(Ordering::SeqCst))
     }
 
     /// Cleanly flush pending config, stop BLE, close the Mini-HUD window, and exit the process.
@@ -335,6 +428,78 @@ impl BridgeEngine {
             let _ = app.emit(events::TARGET_HEALTH_CHANGED, &health);
             self.emit_state(app);
         }
+    }
+
+    async fn refresh_target_health_live(
+        self: &Arc<Self>,
+        app: &AppHandle<Wry>,
+        had_destroy: bool,
+    ) -> Option<TargetWindowHealth> {
+        let prev_rouvy_running = self.get_bridge_state().target_health.rouvy_running;
+        let (target_proc, focus_guard) = {
+            let cfg = self.get_config();
+            (cfg.target_process_name, cfg.rouvy_focus_guard)
+        };
+        let (health, target_pids) = tokio::task::spawn_blocking(move || {
+            win32_input::inspect_target_window_health_with_pids(&target_proc, focus_guard)
+        })
+        .await
+        .ok()?;
+
+        let rouvy_running = health.rouvy_running;
+        let uipi_mismatch = health.uipi_mismatch;
+        self.update_target_health(app, health.clone());
+
+        if rouvy_running {
+            self.touch_activity();
+
+            for pid in target_pids {
+                let should_spawn = self
+                    .watched_target_pids
+                    .lock()
+                    .map(|mut set| set.insert(pid))
+                    .unwrap_or(false);
+                if should_spawn {
+                    let pids_ref = Arc::clone(&self.watched_target_pids);
+                    let sig_ref = Arc::clone(&self.window_signal);
+                    let _ = std::thread::Builder::new()
+                        .name(format!("di2-pid-wait-{pid}"))
+                        .spawn(move || {
+                            let waited = win32_input::watch_pid_exit_blocking(pid);
+                            if let Ok(mut set) = pids_ref.lock() {
+                                set.remove(&pid);
+                            }
+                            if waited {
+                                sig_ref.signal(false);
+                            }
+                        });
+                }
+            }
+
+            // Elevated ROUVY processes deny OpenProcess(SYNCHRONIZE); if a top-level
+            // window just closed while ROUVY is elevated, re-check once after 1.5s.
+            if had_destroy
+                && uipi_mismatch
+                && !self
+                    .elevated_exit_recheck_pending
+                    .swap(true, Ordering::AcqRel)
+            {
+                let sig_recheck = Arc::clone(&self.window_signal);
+                let pending_flag = Arc::clone(&self.elevated_exit_recheck_pending);
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    pending_flag.store(false, Ordering::Release);
+                    sig_recheck.signal(false);
+                });
+            }
+        } else if prev_rouvy_running {
+            // Start the idle countdown from the moment ROUVY actually exited.
+            self.touch_activity();
+        } else {
+            self.idle_notify.notify_one();
+        }
+
+        Some(health)
     }
 
     // -----------------------------------------------------------------------
@@ -366,6 +531,18 @@ impl BridgeEngine {
         // Sync Windows autostart if changed
         if prev_cfg.launch_at_startup != sanitized.launch_at_startup {
             sync_autostart(app, sanitized.launch_at_startup);
+        }
+
+        // Reset idle timer when the user changes the auto-disconnect timeout
+        if prev_cfg.idle_disconnect_mins != sanitized.idle_disconnect_mins {
+            self.touch_activity();
+        }
+
+        // Refresh target window health immediately if target process or focus guard changed
+        if prev_cfg.target_process_name != sanitized.target_process_name
+            || prev_cfg.rouvy_focus_guard != sanitized.rouvy_focus_guard
+        {
+            self.window_signal.signal(false);
         }
 
         // Only touch HUD native window properties when HUD-relevant settings actually changed
@@ -442,6 +619,7 @@ impl BridgeEngine {
         if let Ok(mut st) = self.state.write() {
             st.echo_only_mode = enabled;
         }
+        self.touch_activity();
         self.emit_state(app);
         self.get_bridge_state()
     }
@@ -559,6 +737,14 @@ impl BridgeEngine {
     }
 
     pub async fn stop_bridge(&self, app: &AppHandle<Wry>) -> Result<BridgeState, String> {
+        self.stop_bridge_with_reason(app, None).await
+    }
+
+    async fn stop_bridge_with_reason(
+        &self,
+        app: &AppHandle<Wry>,
+        reason: Option<String>,
+    ) -> Result<BridgeState, String> {
         {
             let mut guard = self.bridge_runner.lock().await;
             Self::stop_runner_locked(&mut guard).await;
@@ -569,9 +755,10 @@ impl BridgeEngine {
             st.status = BridgeStatus::Idle;
             st.connection.characteristic_uuid = None;
             st.connection.connected_at_ms = None;
-            st.connection.last_error = None;
+            st.connection.last_error = reason;
         }
         self.emit_state(app);
+        self.idle_notify.notify_one();
         Ok(self.get_bridge_state())
     }
 
@@ -616,6 +803,8 @@ impl BridgeEngine {
         // `start_bridge` / `connect_ble_device` calls can never spawn zombie reconnect loops.
         let mut guard = self.bridge_runner.lock().await;
         Self::stop_runner_locked(&mut guard).await;
+
+        self.touch_activity();
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_notify = Arc::new(Notify::new());
@@ -796,6 +985,7 @@ impl BridgeEngine {
 
             // Fresh DFlyStateTracker on EVERY reconnect (initial snapshot suppression)
             let mut tracker = DFlyStateTracker::new(cfg.repeat_on_same_state);
+            let mut last_session_activity: Option<Instant> = None;
 
             let addr_for_task = target_addr.clone();
             let name_for_task = desired_name.clone();
@@ -832,6 +1022,8 @@ impl BridgeEngine {
                             BleSessionEvent::Connected(info) => {
                                 has_connected_once = true;
                                 backoff_secs = 2;
+                                last_session_activity = Some(Instant::now());
+                                self.touch_activity();
                                 self.connected_flag.store(true, Ordering::SeqCst);
 
                                 if let Ok(mut st) = self.state.write() {
@@ -877,6 +1069,8 @@ impl BridgeEngine {
                                 );
                             }
                             BleSessionEvent::Packet(bytes) => {
+                                last_session_activity = Some(Instant::now());
+                                self.touch_activity();
                                 let ts = now_ms();
                                 // Sync live repeat_on_same_state preference
                                 tracker.set_repeat_on_same_state(self.get_config().repeat_on_same_state);
@@ -985,6 +1179,47 @@ impl BridgeEngine {
                 self.emit_state(&app);
             }
 
+            let (rouvy_running, echo_only) = self
+                .state
+                .read()
+                .map(|st| (st.target_health.rouvy_running, st.echo_only_mode))
+                .unwrap_or((false, false));
+            let idle_mins = self.get_config().idle_disconnect_mins;
+            let quiet_elapsed = last_session_activity.map(|t| t.elapsed());
+            if should_stop_on_di2_disconnect(
+                idle_mins,
+                has_connected_once,
+                rouvy_running,
+                echo_only,
+                stale_bond,
+                quiet_elapsed,
+            ) {
+                // Safeguard: verify ROUVY isn't actually open before giving up on reconnecting.
+                let fresh_health = self.refresh_target_health_live(&app, false).await;
+                if fresh_health.as_ref().is_some_and(|h| h.rouvy_running) {
+                    tracing::debug!(
+                        "Continuing BLE reconnect — live check confirmed ROUVY is running."
+                    );
+                } else {
+                    tracing::info!(
+                        "Di2 disconnected while ROUVY was not running and idle — stopping bridge to save Di2 battery."
+                    );
+                    stop_flag.store(true, Ordering::SeqCst);
+                    if let Ok(mut st) = self.state.write() {
+                        st.status = BridgeStatus::Idle;
+                        st.connection.characteristic_uuid = None;
+                        st.connection.connected_at_ms = None;
+                        st.connection.last_error = Some(
+                            "Di2 went to sleep while ROUVY was closed. Wake Di2 and click Reconnect when ready."
+                                .to_string(),
+                        );
+                    }
+                    self.emit_state(&app);
+                    self.idle_notify.notify_one();
+                    break;
+                }
+            }
+
             let wait_secs = if stale_bond { 10 } else { backoff_secs };
             sleep_interruptible(Duration::from_secs(wait_secs), &stop_flag, &stop_notify).await;
             backoff_secs = (backoff_secs + 1).min(5);
@@ -1049,6 +1284,11 @@ impl BridgeEngine {
             .await
             .ok();
             if let Some(ref f) = fg_res {
+                if f.target_focused != state.target_health.rouvy_focused
+                    || (f.target_focused && !state.target_health.rouvy_running)
+                {
+                    self.window_signal.signal(false);
+                }
                 target_window_override = f
                     .foreground_window_title
                     .clone()
@@ -1629,6 +1869,43 @@ fn should_prompt_outdoor_exit_for(
     outdoor_restore_reminder && (used_indoor_paddle_mode || active_profile.uses_main_paddles())
 }
 
+/// Rule 1: If Di2 drops on its own while ROUVY is closed and no recent session activity occurred,
+/// treat it as Di2 auto-sleeping and stop reconnecting to avoid waking/draining Di2.
+fn should_stop_on_di2_disconnect(
+    idle_disconnect_mins: u32,
+    has_connected_once: bool,
+    rouvy_running: bool,
+    echo_only_mode: bool,
+    stale_bond: bool,
+    quiet_elapsed: Option<Duration>,
+) -> bool {
+    if idle_disconnect_mins == 0
+        || !has_connected_once
+        || rouvy_running
+        || echo_only_mode
+        || stale_bond
+    {
+        return false;
+    }
+    quiet_elapsed.is_some_and(|d| d >= Duration::from_secs(SLEEP_DISCONNECT_QUIET_SECS))
+}
+
+/// Rule 2: Compute how long to wait before auto-disconnecting BLE on idle while ROUVY is closed.
+/// Returns `None` when the timer should stay disarmed (off, bridge idle, ROUVY running, or echo-only).
+fn compute_next_idle_disconnect_wait(
+    idle_disconnect_mins: u32,
+    bridge_running: bool,
+    rouvy_running: bool,
+    echo_only_mode: bool,
+    idle_elapsed: Duration,
+) -> Option<Duration> {
+    if idle_disconnect_mins == 0 || !bridge_running || rouvy_running || echo_only_mode {
+        return None;
+    }
+    let threshold = Duration::from_secs(u64::from(idle_disconnect_mins) * 60);
+    Some(threshold.saturating_sub(idle_elapsed))
+}
+
 fn evaluate_suppression_guard(
     echo_only_mode: bool,
     paused: bool,
@@ -1914,5 +2191,79 @@ mod tests {
             .positions
             .push(HandlebarPosition::RightPaddleY);
         assert!(should_prompt_outdoor_exit_for(true, false, &hood_prof));
+    }
+
+    #[test]
+    fn test_should_stop_on_di2_disconnect_rules() {
+        let quiet_60s = Some(Duration::from_secs(60));
+        let quiet_59s = Some(Duration::from_secs(59));
+
+        // Disabled (0) never stops on disconnect
+        assert!(!should_stop_on_di2_disconnect(
+            0, true, false, false, false, quiet_60s
+        ));
+        // Never stops before a connection actually succeeded in this session
+        assert!(!should_stop_on_di2_disconnect(
+            10, false, false, false, false, quiet_60s
+        ));
+        // Keep reconnecting mid-ride when ROUVY is running
+        assert!(!should_stop_on_di2_disconnect(
+            10, true, true, false, false, quiet_60s
+        ));
+        // Keep reconnecting during interactive Echo-Only test/mapping
+        assert!(!should_stop_on_di2_disconnect(
+            10, true, false, true, false, quiet_60s
+        ));
+        // Stale bond should surface StaleBond error instead of looking like normal sleep
+        assert!(!should_stop_on_di2_disconnect(
+            10, true, false, false, true, quiet_60s
+        ));
+        // Drop within 60s of connect/button press still reconnects
+        assert!(!should_stop_on_di2_disconnect(
+            10, true, false, false, false, quiet_59s
+        ));
+        assert!(!should_stop_on_di2_disconnect(
+            10, true, false, false, false, None
+        ));
+        // Quiet >= 60s while ROUVY closed stops reconnecting
+        assert!(should_stop_on_di2_disconnect(
+            10, true, false, false, false, quiet_60s
+        ));
+    }
+
+    #[test]
+    fn test_compute_next_idle_disconnect_wait_rules() {
+        let ten_mins = Duration::from_secs(600);
+        let under_ten = Duration::from_secs(599);
+        let partway = Duration::from_secs(420);
+
+        assert_eq!(
+            compute_next_idle_disconnect_wait(0, true, false, false, ten_mins),
+            None
+        );
+        assert_eq!(
+            compute_next_idle_disconnect_wait(10, false, false, false, ten_mins),
+            None
+        );
+        assert_eq!(
+            compute_next_idle_disconnect_wait(10, true, true, false, ten_mins),
+            None
+        );
+        assert_eq!(
+            compute_next_idle_disconnect_wait(10, true, false, true, ten_mins),
+            None
+        );
+        assert_eq!(
+            compute_next_idle_disconnect_wait(10, true, false, false, under_ten),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            compute_next_idle_disconnect_wait(10, true, false, false, partway),
+            Some(Duration::from_secs(180))
+        );
+        assert_eq!(
+            compute_next_idle_disconnect_wait(10, true, false, false, ten_mins),
+            Some(Duration::ZERO)
+        );
     }
 }

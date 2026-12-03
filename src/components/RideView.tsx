@@ -265,7 +265,9 @@ const RideView = React.memo(function RideView({
             {isConnecting ? "Searching for Di2" : "Bike Not Connected"}
           </p>
           <p className="mt-2 text-sm text-[var(--text-muted)]">
-            Press any shift button on your bike to wake Shimano Di2.
+            {!isConnecting && connection.lastError
+              ? connection.lastError
+              : "Press any shift button on your bike to wake Shimano Di2."}
           </p>
         </div>
       );

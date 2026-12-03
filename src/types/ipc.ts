@@ -141,6 +141,7 @@ export interface AppConfig {
   scanTimeoutSecs: number;
   repeatOnSameState: boolean;
   autoConnect: boolean;
+  idleDisconnectMins: number;
 
   // Hardened Win32 SendInput timing & focus guard
   holdMs: number;

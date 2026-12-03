@@ -79,6 +79,37 @@ pub enum PowerEvent {
     Resume,
 }
 
+/// Coalesced wakeup signal emitted by Win32 window/shell hooks when foreground focus
+/// or top-level desktop windows change.
+#[derive(Default)]
+pub struct WindowWatchSignal {
+    notify: tokio::sync::Notify,
+    saw_destroy: std::sync::atomic::AtomicBool,
+}
+
+impl WindowWatchSignal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn signal(&self, destroyed: bool) {
+        if destroyed {
+            self.saw_destroy
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.notify.notify_one();
+    }
+
+    pub async fn notified(&self) {
+        self.notify.notified().await;
+    }
+
+    pub fn take_saw_destroy(&self) -> bool {
+        self.saw_destroy
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+}
+
 /// Fast foreground-only inspection result used in the shift dispatch hot path
 /// (avoids `CreateToolhelp32Snapshot` process enumeration on every gear shift).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,7 +282,8 @@ mod platform {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
@@ -268,9 +300,10 @@ mod platform {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-        WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        WaitForSingleObject, INFINITE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         PROCESS_SYNCHRONIZE,
     };
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
@@ -279,15 +312,19 @@ mod platform {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW,
         GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, RegisterClassW,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWL_EXSTYLE, HWND_TOPMOST,
-        MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, SWP_FRAMECHANGED,
+        RegisterShellHookWindow, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos,
+        ShowWindow, TranslateMessage, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE,
+        HSHELL_WINDOWACTIVATED, HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, HWND_TOPMOST, MSG,
+        PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-        SW_SHOWNORMAL, SW_SHOWNOACTIVATE, WINDOW_STYLE, WM_POWERBROADCAST, WNDCLASSW,
-        WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        SW_SHOWNORMAL, SW_SHOWNOACTIVATE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_POWERBROADCAST,
+        WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
-    use super::{ForegroundDispatchCheck, PowerEvent};
+    use super::{ForegroundDispatchCheck, PowerEvent, WindowWatchSignal};
     use crate::ipc_types::TargetWindowHealth;
+
+    const HSHELL_RUDEAPPACTIVATED_CODE: u32 = 0x8004;
 
     /// RAII wrapper around a Win32 `HANDLE` so handles are never leaked.
     struct OwnedHandle(HANDLE);
@@ -474,13 +511,39 @@ mod platform {
         }
     }
 
-    /// Snapshot running processes to map PID -> exe name and locate all PIDs matching `target_process_name`.
-    fn snapshot_processes(target_process_name: &str) -> (Vec<u32>, Vec<(u32, String)>) {
+    fn eq_ignore_ascii_case_utf16(slice: &[u16], target_lower_utf16: &[u16]) -> bool {
+        if slice.len() != target_lower_utf16.len() {
+            return false;
+        }
+        slice.iter().zip(target_lower_utf16).all(|(&a, &b)| {
+            let al = if a < 128 {
+                (a as u8).to_ascii_lowercase() as u16
+            } else {
+                a
+            };
+            al == b
+        })
+    }
+
+    /// Snapshot running processes to find PIDs matching `target_process_name` and,
+    /// without allocating a `String` per process, recover `fg_pid`'s exe name if needed.
+    fn snapshot_processes(target_process_name: &str, fg_pid: u32) -> (Vec<u32>, Option<String>) {
         let mut target_pids = Vec::new();
-        let mut all_procs = Vec::new();
+        let mut fg_fallback_name: Option<String> = None;
+        let target_lower_utf16: Vec<u16> = target_process_name
+            .encode_utf16()
+            .map(|c| {
+                if c < 128 {
+                    (c as u8).to_ascii_lowercase() as u16
+                } else {
+                    c
+                }
+            })
+            .collect();
+
         unsafe {
             let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-                return (target_pids, all_procs);
+                return (target_pids, fg_fallback_name);
             };
             let _guard = OwnedHandle(snap);
 
@@ -496,11 +559,13 @@ mod platform {
                         .iter()
                         .position(|&c| c == 0)
                         .unwrap_or(entry.szExeFile.len());
-                    let exe_name = String::from_utf16_lossy(&entry.szExeFile[..nul_pos]);
-                    if exe_name.eq_ignore_ascii_case(target_process_name) {
+                    let exe_slice = &entry.szExeFile[..nul_pos];
+                    if eq_ignore_ascii_case_utf16(exe_slice, &target_lower_utf16) {
                         target_pids.push(entry.th32ProcessID);
                     }
-                    all_procs.push((entry.th32ProcessID, exe_name));
+                    if fg_pid != 0 && entry.th32ProcessID == fg_pid && fg_fallback_name.is_none() {
+                        fg_fallback_name = Some(String::from_utf16_lossy(exe_slice));
+                    }
 
                     if Process32NextW(snap, &mut entry).is_err() {
                         break;
@@ -508,18 +573,16 @@ mod platform {
                 }
             }
         }
-        (target_pids, all_procs)
+        (target_pids, fg_fallback_name)
     }
 
     /// Inspect the current Windows foreground process, running `ROUVY.exe` processes,
-    /// and proactive UIPI elevation compatibility.
-    pub fn inspect_target_window_health(
+    /// and proactive UIPI elevation compatibility, also returning the matched target PIDs.
+    pub fn inspect_target_window_health_with_pids(
         target_process_name: &str,
         focus_guard_active: bool,
-    ) -> TargetWindowHealth {
+    ) -> (TargetWindowHealth, Vec<u32>) {
         let bridge_elevated = is_self_elevated();
-        let (target_pids, all_procs) = snapshot_processes(target_process_name);
-        let rouvy_running = !target_pids.is_empty();
 
         let hwnd = unsafe { GetForegroundWindow() };
         let foreground_window_title = get_window_title(hwnd);
@@ -530,16 +593,14 @@ mod platform {
             }
         }
 
+        let (target_pids, fg_fallback_name) = snapshot_processes(target_process_name, fg_pid);
+        let rouvy_running = !target_pids.is_empty();
+
         let (fg_query_name, fg_elevated, fg_access_denied) =
             inspect_process(fg_pid, bridge_elevated);
 
         // Fallback to ToolHelp snapshot exe name when OpenProcess failed (e.g. elevated window)
-        let foreground_process_name = fg_query_name.or_else(|| {
-            all_procs
-                .iter()
-                .find(|(pid, _)| *pid == fg_pid)
-                .map(|(_, name)| name.clone())
-        });
+        let foreground_process_name = fg_query_name.or(fg_fallback_name);
 
         let rouvy_focused = foreground_process_name
             .as_deref()
@@ -605,7 +666,7 @@ mod platform {
             "Focus Guard is OFF — shifts will send keys to whichever window is focused.".to_string()
         };
 
-        TargetWindowHealth {
+        let health = TargetWindowHealth {
             rouvy_running,
             rouvy_focused,
             foreground_process_name,
@@ -616,7 +677,15 @@ mod platform {
             focus_guard_active,
             can_inject,
             status_message,
-        }
+        };
+        (health, target_pids)
+    }
+
+    pub fn inspect_target_window_health(
+        target_process_name: &str,
+        focus_guard_active: bool,
+    ) -> TargetWindowHealth {
+        inspect_target_window_health_with_pids(target_process_name, focus_guard_active).0
     }
 
     /// Lightweight foreground-only check for the hot shift dispatch path (zero ToolHelp snapshot).
@@ -657,6 +726,23 @@ mod platform {
             if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
                 let _guard = OwnedHandle(handle);
                 let _ = WaitForSingleObject(handle, timeout_ms);
+            }
+        }
+    }
+
+    /// Block with 0% CPU until `pid` exits, returning `true` if the wait occurred or `false`
+    /// if the process could not be opened for `SYNCHRONIZE` (e.g. elevated process or already exited).
+    pub fn watch_pid_exit_blocking(pid: u32) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        unsafe {
+            if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                let _guard = OwnedHandle(handle);
+                let _ = WaitForSingleObject(handle, INFINITE);
+                true
+            } else {
+                false
             }
         }
     }
@@ -788,8 +874,32 @@ mod platform {
 
     static POWER_TX: OnceLock<Mutex<Option<tokio::sync::mpsc::UnboundedSender<PowerEvent>>>> =
         OnceLock::new();
+    static WINDOW_SIGNAL: OnceLock<Mutex<Option<Arc<WindowWatchSignal>>>> = OnceLock::new();
+    static SHELLHOOK_MSG: AtomicU32 = AtomicU32::new(0);
 
-    unsafe extern "system" fn power_wndproc(
+    fn emit_window_signal(destroyed: bool) {
+        if let Some(slot) = WINDOW_SIGNAL.get() {
+            if let Ok(guard) = slot.lock() {
+                if let Some(sig) = guard.as_ref() {
+                    sig.signal(destroyed);
+                }
+            }
+        }
+    }
+
+    unsafe extern "system" fn win_event_proc(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        _hwnd: HWND,
+        _id_object: i32,
+        _id_child: i32,
+        _id_event_thread: u32,
+        _dwms_event_time: u32,
+    ) {
+        emit_window_signal(false);
+    }
+
+    unsafe extern "system" fn system_wndproc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
@@ -812,36 +922,58 @@ mod platform {
             }
             return LRESULT(1);
         }
+
+        let shell_msg = SHELLHOOK_MSG.load(Ordering::Relaxed);
+        if shell_msg != 0 && msg == shell_msg {
+            match wparam.0 as u32 {
+                HSHELL_WINDOWDESTROYED => emit_window_signal(true),
+                HSHELL_WINDOWCREATED | HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED_CODE => {
+                    emit_window_signal(false);
+                }
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 
     /// Spawn a dedicated thread hosting a lightweight hidden top-level Win32 window
     /// (never shown, no `WS_VISIBLE` — top-level instead of `HWND_MESSAGE` so Windows
-    /// delivers broadcast messages) listening for `WM_POWERBROADCAST`
-    /// (`PBT_APMSUSPEND`, `PBT_APMRESUMEAUTOMATIC`, `PBT_APMRESUMESUSPEND`).
-    pub fn spawn_power_watcher(tx: tokio::sync::mpsc::UnboundedSender<PowerEvent>) {
-        let slot = POWER_TX.get_or_init(|| Mutex::new(None));
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some(tx);
+    /// delivers broadcast messages and Shell hook notifications) listening for:
+    /// - `WM_POWERBROADCAST` (`PBT_APMSUSPEND`, `PBT_APMRESUMEAUTOMATIC`, `PBT_APMRESUMESUSPEND`)
+    /// - `SHELLHOOK` (`HSHELL_WINDOWCREATED`, `HSHELL_WINDOWDESTROYED`, `HSHELL_WINDOWACTIVATED`)
+    /// - `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` for instant Alt-Tab / focus transitions.
+    pub fn spawn_system_watcher(
+        power_tx: tokio::sync::mpsc::UnboundedSender<PowerEvent>,
+        window_signal: Arc<WindowWatchSignal>,
+    ) {
+        let power_slot = POWER_TX.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = power_slot.lock() {
+            *guard = Some(power_tx);
+        }
+        let win_slot = WINDOW_SIGNAL.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = win_slot.lock() {
+            *guard = Some(window_signal);
         }
 
         let _ = std::thread::Builder::new()
-            .name("di2-power-watcher".to_string())
+            .name("di2-system-watcher".to_string())
             .spawn(move || unsafe {
                 let hinstance: HINSTANCE = GetModuleHandleW(PCWSTR::null())
                     .map(Into::into)
                     .unwrap_or_default();
-                let class_name = to_wide_null("Di2ControlPowerWatcherClass");
+                let class_name = to_wide_null("Di2ControlSystemWatcherClass");
 
                 let wc = WNDCLASSW {
-                    lpfnWndProc: Some(power_wndproc),
+                    lpfnWndProc: Some(system_wndproc),
                     hInstance: hinstance,
                     lpszClassName: PCWSTR(class_name.as_ptr()),
                     ..Default::default()
                 };
                 let _ = RegisterClassW(&wc);
 
-                if let Err(err) = CreateWindowExW(
+                let hwnd = match CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                     PCWSTR(class_name.as_ptr()),
                     PCWSTR::null(),
@@ -855,11 +987,40 @@ mod platform {
                     hinstance,
                     None,
                 ) {
-                    tracing::warn!("Failed to create WM_POWERBROADCAST watcher window: {err}");
-                    return;
+                    Ok(h) => h,
+                    Err(err) => {
+                        tracing::warn!("Failed to create Win32 system watcher window: {err}");
+                        return;
+                    }
+                };
+
+                let shell_name = to_wide_null("SHELLHOOK");
+                let shell_msg_id = RegisterWindowMessageW(PCWSTR(shell_name.as_ptr()));
+                let shell_ok = shell_msg_id != 0 && RegisterShellHookWindow(hwnd).as_bool();
+                if shell_ok {
+                    SHELLHOOK_MSG.store(shell_msg_id, Ordering::Relaxed);
+                } else {
+                    tracing::warn!("RegisterShellHookWindow failed; falling back to foreground hook only.");
                 }
 
-                tracing::info!("Started Windows WM_POWERBROADCAST sleep/resume watcher.");
+                let fg_hook = SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    None,
+                    Some(win_event_proc),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                );
+                if fg_hook.is_invalid() {
+                    tracing::warn!("SetWinEventHook(EVENT_SYSTEM_FOREGROUND) returned null handle.");
+                }
+
+                tracing::info!(
+                    shell_hook = shell_ok,
+                    foreground_hook = !fg_hook.is_invalid(),
+                    "Started event-driven Windows system watcher (power + window lifecycle)."
+                );
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
                     let _ = TranslateMessage(&msg);
@@ -871,7 +1032,9 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::{ForegroundDispatchCheck, PowerEvent};
+    use std::sync::Arc;
+
+    use super::{ForegroundDispatchCheck, PowerEvent, WindowWatchSignal};
     use crate::ipc_types::TargetWindowHealth;
 
     pub fn is_self_elevated() -> bool {
@@ -885,6 +1048,16 @@ mod platform {
         _use_scancode_mode: bool,
     ) -> Result<(), String> {
         Err("Windows SendInput keyboard emulation only supports Windows.".to_string())
+    }
+
+    pub fn inspect_target_window_health_with_pids(
+        target_process_name: &str,
+        focus_guard_active: bool,
+    ) -> (TargetWindowHealth, Vec<u32>) {
+        (
+            inspect_target_window_health(target_process_name, focus_guard_active),
+            Vec::new(),
+        )
     }
 
     pub fn inspect_target_window_health(
@@ -909,6 +1082,10 @@ mod platform {
 
     pub fn wait_for_pid_exit(_pid: u32, _timeout_ms: u32) {}
 
+    pub fn watch_pid_exit_blocking(_pid: u32) -> bool {
+        false
+    }
+
     pub fn open_bluetooth_settings() -> Result<(), String> {
         Err("Windows Bluetooth Settings is only available on Windows.".to_string())
     }
@@ -931,13 +1108,18 @@ mod platform {
         Ok(())
     }
 
-    pub fn spawn_power_watcher(_tx: tokio::sync::mpsc::UnboundedSender<PowerEvent>) {}
+    pub fn spawn_system_watcher(
+        _power_tx: tokio::sync::mpsc::UnboundedSender<PowerEvent>,
+        _window_signal: Arc<WindowWatchSignal>,
+    ) {
+    }
 }
 
 pub use platform::{
     apply_hud_noactivate, hide_hud, inspect_foreground_for_dispatch,
-    inspect_target_window_health, is_self_elevated, open_bluetooth_settings, relaunch_as_admin,
-    send_vk, show_hud_noactivate, spawn_power_watcher, wait_for_pid_exit,
+    inspect_target_window_health, inspect_target_window_health_with_pids, is_self_elevated,
+    open_bluetooth_settings, relaunch_as_admin, send_vk, show_hud_noactivate, spawn_system_watcher,
+    wait_for_pid_exit, watch_pid_exit_blocking,
 };
 
 #[cfg(test)]

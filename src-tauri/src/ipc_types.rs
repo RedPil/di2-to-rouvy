@@ -70,6 +70,11 @@ pub const DFLY_PRESS_MASK: u8 = 0x70;
 
 pub const DEFAULT_TARGET_PROCESS: &str = "ROUVY.exe";
 pub const DEFAULT_PAIRING_PIN: &str = "000000";
+pub const DEFAULT_IDLE_DISCONNECT_MINS: u32 = 10;
+
+fn default_idle_disconnect_mins() -> u32 {
+    DEFAULT_IDLE_DISCONNECT_MINS
+}
 
 // ---------------------------------------------------------------------------
 // Tauri Event Name Constants
@@ -207,6 +212,8 @@ pub struct AppConfig {
     pub scan_timeout_secs: f64,
     pub repeat_on_same_state: bool,
     pub auto_connect: bool,
+    #[serde(default = "default_idle_disconnect_mins")]
+    pub idle_disconnect_mins: u32,
 
     // Hardened Win32 SendInput timing & focus guard
     pub hold_ms: u64,
@@ -248,6 +255,7 @@ impl Default for AppConfig {
             scan_timeout_secs: 8.0,
             repeat_on_same_state: false,
             auto_connect: true,
+            idle_disconnect_mins: DEFAULT_IDLE_DISCONNECT_MINS,
             hold_ms: 35,
             gap_ms: 35,
             use_scancode_mode: false,

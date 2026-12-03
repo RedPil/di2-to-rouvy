@@ -90,6 +90,12 @@ pub fn validate_config(config: &AppConfig) -> Result<(), String> {
         return Err("BLE scan timeout must be between 1 and 60 seconds.".to_string());
     }
 
+    if config.idle_disconnect_mins > 120 {
+        return Err(
+            "Idle auto-disconnect must be 0 (off) or between 1 and 120 minutes.".to_string(),
+        );
+    }
+
     if config.hold_ms < 5 || config.hold_ms > 500 {
         return Err("Key hold duration must be between 5ms and 500ms.".to_string());
     }
@@ -214,6 +220,8 @@ pub fn sanitize_config(mut config: AppConfig) -> AppConfig {
     } else {
         config.scan_timeout_secs = config.scan_timeout_secs.clamp(2.0, 30.0);
     }
+
+    config.idle_disconnect_mins = config.idle_disconnect_mins.min(120);
 
     config.hold_ms = config.hold_ms.clamp(15, 150);
     config.gap_ms = config.gap_ms.clamp(15, 150);
@@ -710,5 +718,35 @@ mod tests {
             ch.positions.clear();
         }
         assert!(indoor_prof.uses_main_paddles());
+    }
+
+    #[test]
+    fn test_idle_disconnect_mins_default_validation_and_clamp() {
+        // Missing idleDisconnectMins in legacy config JSON defaults to 10
+        let mut val = serde_json::to_value(AppConfig::default()).expect("serialize default");
+        val.as_object_mut()
+            .expect("json object")
+            .remove("idleDisconnectMins");
+        let parsed: AppConfig =
+            serde_json::from_value(val).expect("deserialize legacy config without idleDisconnectMins");
+        assert_eq!(parsed.idle_disconnect_mins, 10);
+        assert!(validate_config(&parsed).is_ok());
+
+        // 0 (off) validates cleanly
+        let off_cfg = AppConfig {
+            idle_disconnect_mins: 0,
+            ..AppConfig::default()
+        };
+        assert!(validate_config(&off_cfg).is_ok());
+
+        // > 120 fails validation and clamps to 120 in sanitize_config
+        let over_cfg = AppConfig {
+            idle_disconnect_mins: 180,
+            ..AppConfig::default()
+        };
+        assert!(validate_config(&over_cfg).is_err());
+        let sanitized = sanitize_config(over_cfg);
+        assert_eq!(sanitized.idle_disconnect_mins, 120);
+        assert!(validate_config(&sanitized).is_ok());
     }
 }

@@ -22,6 +22,7 @@ const ICON_ERROR_PNG: &[u8] = include_bytes!("../icons/tray-error.png");
 
 const MENU_STATUS: &str = "tray_status";
 const MENU_OPEN_COCKPIT: &str = "tray_open_cockpit";
+const MENU_RECONNECT: &str = "tray_reconnect";
 const MENU_SHOW_HUD: &str = "tray_show_hud";
 const MENU_HUD_CLICK_THROUGH: &str = "tray_hud_click_through";
 const MENU_PAUSE: &str = "tray_pause";
@@ -41,6 +42,7 @@ enum TrayIconKind {
 struct TraySnapshot {
     icon: TrayIconKind,
     header: String,
+    can_reconnect: bool,
     hud_enabled: bool,
     hud_click_through: bool,
     paused: bool,
@@ -102,6 +104,7 @@ fn snapshot_for(state: &BridgeState, config: &AppConfig) -> TraySnapshot {
     TraySnapshot {
         icon: select_tray_icon_kind(state),
         header: format_status_header(state),
+        can_reconnect: matches!(state.status, BridgeStatus::Idle | BridgeStatus::Error),
         hud_enabled: config.hud_enabled,
         hud_click_through: config.hud_click_through,
         paused: state.paused,
@@ -135,6 +138,14 @@ fn build_tray_menu(
         app,
         MENU_OPEN_COCKPIT,
         "Open Cockpit",
+        true,
+        None::<&str>,
+    )?;
+    let can_reconnect = matches!(state.status, BridgeStatus::Idle | BridgeStatus::Error);
+    let reconnect_item = MenuItem::with_id(
+        app,
+        MENU_RECONNECT,
+        "Reconnect Di2",
         true,
         None::<&str>,
     )?;
@@ -194,23 +205,23 @@ fn build_tray_menu(
     )?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit", true, None::<&str>)?;
 
-    Menu::with_items(
-        app,
-        &[
-            &status_item,
-            &sep1,
-            &open_cockpit,
-            &show_hud,
-            &lock_hud,
-            &sep2,
-            &pause_item,
-            &swap_item,
-            &profiles_submenu,
-            &sep3,
-            &test_shift,
-            &quit_item,
-        ],
-    )
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = vec![&status_item, &sep1, &open_cockpit];
+    if can_reconnect {
+        items.push(&reconnect_item);
+    }
+    items.extend_from_slice(&[
+        &show_hud,
+        &lock_hud,
+        &sep2,
+        &pause_item,
+        &swap_item,
+        &profiles_submenu,
+        &sep3,
+        &test_shift,
+        &quit_item,
+    ]);
+
+    Menu::with_items(app, &items)
 }
 
 pub fn show_and_focus_main(app: &AppHandle<Wry>) {
@@ -257,6 +268,11 @@ pub fn setup_tray(app: &AppHandle<Wry>, engine: Arc<BridgeEngine>) -> tauri::Res
             match id.as_str() {
                 MENU_OPEN_COCKPIT => {
                     show_and_focus_main(&app_clone);
+                }
+                MENU_RECONNECT => {
+                    tauri::async_runtime::spawn(async move {
+                        let _ = engine_ref.start_bridge(&app_clone).await;
+                    });
                 }
                 MENU_SHOW_HUD => {
                     tauri::async_runtime::spawn(async move {

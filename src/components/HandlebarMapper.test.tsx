@@ -62,6 +62,7 @@ function makeConfig(profile: ShiftProfile = makeProfile()): AppConfig {
     scanTimeoutSecs: 8,
     repeatOnSameState: false,
     autoConnect: true,
+    idleDisconnectMins: 10,
     holdMs: 35,
     gapMs: 35,
     useScancodeMode: false,

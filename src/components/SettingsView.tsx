@@ -487,6 +487,39 @@ export default function SettingsView({
               />
             </label>
 
+            <div className="flex flex-wrap items-center justify-between gap-4 py-4">
+              <div>
+                <p className="text-sm font-medium text-[var(--text-primary)]">
+                  Auto-disconnect Di2 when idle
+                </p>
+                <p className="text-[13px] text-[var(--text-muted)]">
+                  Disconnect and stop polling when ROUVY is closed and no shifts
+                  occur, so your Di2 can sleep.
+                </p>
+              </div>
+              <select
+                aria-label="Auto-disconnect Di2 when idle"
+                value={config.idleDisconnectMins}
+                onChange={(e) =>
+                  updateConfig((d) => {
+                    d.idleDisconnectMins = Number(e.target.value);
+                  })
+                }
+                className="min-h-[40px] min-w-[156px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 text-sm font-medium text-[var(--text-primary)]"
+              >
+                <option value={0}>Off</option>
+                <option value={5}>5 min</option>
+                <option value={10}>10 min (Default)</option>
+                <option value={15}>15 min</option>
+                <option value={30}>30 min</option>
+                {![0, 5, 10, 15, 30].includes(config.idleDisconnectMins) && (
+                  <option value={config.idleDisconnectMins}>
+                    {config.idleDisconnectMins} min
+                  </option>
+                )}
+              </select>
+            </div>
+
             <label className="flex cursor-pointer items-center justify-between gap-4 py-4">
               <div>
                 <p className="text-sm font-medium text-[var(--text-primary)]">
