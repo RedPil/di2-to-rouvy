@@ -625,7 +625,7 @@ export class MockBridge {
 
   exportDiagnosticBundle(): DiagnosticBundle {
     return {
-      appVersion: "0.1.0",
+      appVersion: "0.2.0",
       osVersion: "Windows 11 (Preview)",
       generatedAtMs: Date.now(),
       bridgeState: this.getBridgeState(),

@@ -1,7 +1,7 @@
 {
   "name": "di2-to-rouvy",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Bridge Shimano Di2 D-Fly BLE buttons to ROUVY virtual shifting on Windows",
   "type": "module",
   "scripts": {
