@@ -35,6 +35,7 @@ export const COMMANDS = {
   SET_ECHO_ONLY_MODE: "set_echo_only_mode",
   TOGGLE_SWAP: "toggle_swap",
   QUIT_APP: "quit_app",
+  HIDE_MAIN_WINDOW_TO_TRAY: "hide_main_window_to_tray",
 
   // Configuration & Profiles
   GET_CONFIG: "get_config",
@@ -81,6 +82,7 @@ export const EVENTS = {
   TARGET_HEALTH_CHANGED: "target-health-changed",
   HUD_SETTINGS_CHANGED: "hud-settings-changed",
   CONFIRM_EXIT_OUTDOOR: "confirm-exit-outdoor",
+  CONFIRM_CLOSE_BEHAVIOR: "confirm-close-behavior",
 } as const;
 
 export type EventName = (typeof EVENTS)[keyof typeof EVENTS];
@@ -90,6 +92,8 @@ export type EventName = (typeof EVENTS)[keyof typeof EVENTS];
 // ---------------------------------------------------------------------------
 
 export type ThemePreference = "system" | "light" | "dark";
+
+export type CloseBehavior = "ask" | "minimizeToTray" | "quit";
 
 export type GestureAction =
   | { kind: "none" }
@@ -159,7 +163,7 @@ export interface AppConfig {
   hudPosition: [number, number] | null;
   launchAtStartup: boolean;
   startMinimizedToTray: boolean;
-  minimizeToTrayOnClose: boolean;
+  closeBehavior: CloseBehavior;
   outdoorRestoreReminder: boolean;
   showSprintShifters: boolean;
   debugPacketStream: boolean;
@@ -316,6 +320,10 @@ export interface HudSettingsPayload {
   clickThrough: boolean;
 }
 
+export interface ConfirmClosePayload {
+  shouldPromptOutdoorExit: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // Self-Test, Shift Test & Diagnostic Bundle
 // ---------------------------------------------------------------------------
@@ -363,6 +371,7 @@ export interface CommandArgMap {
   [COMMANDS.SET_ECHO_ONLY_MODE]: { enabled: boolean };
   [COMMANDS.TOGGLE_SWAP]: Record<string, never>;
   [COMMANDS.QUIT_APP]: Record<string, never>;
+  [COMMANDS.HIDE_MAIN_WINDOW_TO_TRAY]: Record<string, never>;
   [COMMANDS.GET_CONFIG]: Record<string, never>;
   [COMMANDS.SAVE_CONFIG]: { config: AppConfig };
   [COMMANDS.SET_ACTIVE_PROFILE]: { profileId: string };
@@ -398,4 +407,5 @@ export interface EventPayloadMap {
   [EVENTS.TARGET_HEALTH_CHANGED]: TargetWindowHealth;
   [EVENTS.HUD_SETTINGS_CHANGED]: HudSettingsPayload;
   [EVENTS.CONFIRM_EXIT_OUTDOOR]: unknown;
+  [EVENTS.CONFIRM_CLOSE_BEHAVIOR]: ConfirmClosePayload;
 }

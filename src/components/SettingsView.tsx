@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type {
   AppConfig,
+  CloseBehavior,
   ShiftProfile,
   TestShiftResult,
   ThemePreference,
@@ -443,27 +444,31 @@ export default function SettingsView({
               />
             </label>
 
-            <label className="flex cursor-pointer items-center justify-between gap-4 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-4 py-4">
               <div>
                 <p className="text-sm font-medium text-[var(--text-primary)]">
-                  Minimize to system tray on close
+                  When closing the window
                 </p>
                 <p className="text-[13px] text-[var(--text-muted)]">
-                  Keep shifting active in the background when you close the
-                  window.
+                  Choose whether closing the window asks, minimizes to the
+                  system tray, or quits the app.
                 </p>
               </div>
-              <input
-                type="checkbox"
-                checked={config.minimizeToTrayOnClose}
+              <select
+                aria-label="When closing the window"
+                value={config.closeBehavior}
                 onChange={(e) =>
                   updateConfig((d) => {
-                    d.minimizeToTrayOnClose = e.target.checked;
+                    d.closeBehavior = e.target.value as CloseBehavior;
                   })
                 }
-                className="h-5 w-5 shrink-0 accent-[var(--accent)]"
-              />
-            </label>
+                className="min-h-[40px] min-w-[200px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 text-sm font-medium text-[var(--text-primary)]"
+              >
+                <option value="ask">Ask every time (Default)</option>
+                <option value="minimizeToTray">Minimize to system tray</option>
+                <option value="quit">Quit app</option>
+              </select>
+            </div>
 
             <label className="flex cursor-pointer items-center justify-between gap-4 py-4">
               <div>

@@ -1,62 +1,24 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { AppConfig, BridgeState, ShiftProfile } from "../types/ipc";
+import { createDefaultConfig, createDefaultProfiles } from "../lib/defaultConfig";
 import HealthBanners from "./HealthBanners";
 
 function makeProfile(overrides?: Partial<ShiftProfile>): ShiftProfile {
+  const base = createDefaultProfiles()[0];
   return {
-    id: "hood-buttons",
-    name: "ROUVY: Hood Buttons",
-    isBuiltIn: true,
-    isIndoorPaddleMode: false,
-    swap: false,
-    shiftDownKey: ",",
-    shiftUpKey: ".",
-    channels: [
-      {
-        channel: 1,
-        label: "Left Top Hood (A)",
-        positions: ["leftHood"],
-        short: { kind: "shiftDown", steps: 1 },
-        double: { kind: "shiftDown", steps: 2 },
-        long: { kind: "shiftDown", steps: 3 },
-      },
-    ],
+    ...base,
+    channels: [base.channels[0]],
     ...overrides,
   };
 }
 
 function makeConfig(profile: ShiftProfile): AppConfig {
-  return {
-    configVersion: 1,
-    onboardingCompleted: true,
+  return createDefaultConfig({
     activeProfileId: profile.id,
     profiles: [profile],
-    pinnedAddress: null,
-    pinnedDeviceName: null,
-    nameFilter: null,
-    scanTimeoutSecs: 8,
-    repeatOnSameState: false,
-    autoConnect: true,
-    idleDisconnectMins: 10,
-    holdMs: 35,
-    gapMs: 35,
-    useScancodeMode: false,
-    rouvyFocusGuard: true,
-    targetProcessName: "ROUVY.exe",
     theme: "dark",
-    hudEnabled: false,
-    hudScale: 1,
-    hudOpacity: 0.92,
-    hudClickThrough: false,
-    hudPosition: null,
-    launchAtStartup: false,
-    startMinimizedToTray: false,
-    minimizeToTrayOnClose: true,
-    outdoorRestoreReminder: true,
-    showSprintShifters: false,
-    debugPacketStream: false,
-  };
+  });
 }
 
 function makeState(overrides?: Partial<BridgeState>): BridgeState {

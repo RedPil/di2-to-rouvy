@@ -749,4 +749,55 @@ mod tests {
         assert_eq!(sanitized.idle_disconnect_mins, 120);
         assert!(validate_config(&sanitized).is_ok());
     }
+
+    #[test]
+    fn test_close_behavior_default_and_serialization() {
+        use crate::ipc_types::CloseBehavior;
+
+        assert_eq!(AppConfig::default().close_behavior, CloseBehavior::Ask);
+
+        for (variant, expected) in [
+            (CloseBehavior::Ask, "\"ask\""),
+            (CloseBehavior::MinimizeToTray, "\"minimizeToTray\""),
+            (CloseBehavior::Quit, "\"quit\""),
+        ] {
+            let json = serde_json::to_string(&variant).expect("serialize CloseBehavior");
+            assert_eq!(json, expected);
+            let parsed: CloseBehavior =
+                serde_json::from_str(&json).expect("deserialize CloseBehavior");
+            assert_eq!(parsed, variant);
+        }
+
+        // Missing closeBehavior defaults to Ask
+        let mut val = serde_json::to_value(AppConfig::default()).expect("to_value");
+        val.as_object_mut()
+            .expect("config object")
+            .remove("closeBehavior");
+        let parsed: AppConfig =
+            serde_json::from_value(val).expect("deserialize config without closeBehavior");
+        assert_eq!(parsed.close_behavior, CloseBehavior::Ask);
+    }
+
+    #[test]
+    fn test_legacy_config_with_minimize_to_tray_on_close_loads_cleanly() {
+        use crate::ipc_types::CloseBehavior;
+
+        let mut val = serde_json::to_value(AppConfig::default()).expect("to_value");
+        let obj = val.as_object_mut().expect("config object");
+        obj.insert(
+            "minimizeToTrayOnClose".to_string(),
+            serde_json::Value::Bool(true),
+        );
+        obj.remove("closeBehavior");
+
+        let legacy_json = serde_json::to_string_pretty(&val).expect("serialize legacy json");
+        let parsed: AppConfig =
+            serde_json::from_str(&legacy_json).expect("legacy config should deserialize cleanly");
+        assert_eq!(parsed.close_behavior, CloseBehavior::Ask);
+        assert!(validate_config(&parsed).is_ok());
+
+        let out_json = serde_json::to_string(&parsed).expect("serialize cleaned config");
+        assert!(!out_json.contains("minimizeToTrayOnClose"));
+        assert!(out_json.contains("\"closeBehavior\":\"ask\""));
+    }
 }
