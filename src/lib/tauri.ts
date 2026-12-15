@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   COMMANDS,
   type AppConfig,
@@ -99,6 +98,14 @@ export async function quitApp(): Promise<void> {
     return;
   }
   await invoke<void>(COMMANDS.QUIT_APP);
+}
+
+export async function hideMainWindowToTray(): Promise<void> {
+  if (!isTauriRuntime()) {
+    (await requireDevMockBridge()).setEchoOnlyMode(false);
+    return;
+  }
+  await invoke<void>(COMMANDS.HIDE_MAIN_WINDOW_TO_TRAY);
 }
 
 export async function getConfig(): Promise<AppConfig> {
@@ -298,13 +305,4 @@ export async function listenEvent<K extends EventName>(
   return listen<EventPayloadMap[K]>(event, (ev) => {
     handler(ev.payload);
   });
-}
-
-export async function hideMainWindowToTray(): Promise<void> {
-  if (!isTauriRuntime()) {
-    await requireDevMockBridge();
-    return;
-  }
-  const win = getCurrentWindow();
-  await win.hide();
 }

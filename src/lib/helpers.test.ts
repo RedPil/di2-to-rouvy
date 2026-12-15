@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ShiftProfile } from "../types/ipc";
+import { createDefaultConfig, createDefaultProfiles } from "./defaultConfig";
 import {
   assignChannelPositionInProfile,
   cloneConfig,
@@ -16,47 +17,7 @@ import {
 
 function makeProfile(overrides?: Partial<ShiftProfile>): ShiftProfile {
   return {
-    id: "hood-buttons",
-    name: "Hood Buttons",
-    isBuiltIn: true,
-    isIndoorPaddleMode: false,
-    swap: false,
-    shiftDownKey: ",",
-    shiftUpKey: ".",
-    channels: [
-      {
-        channel: 1,
-        label: "Left Top Hood (A)",
-        positions: ["leftHood"],
-        short: { kind: "shiftDown", steps: 1 },
-        double: { kind: "shiftDown", steps: 2 },
-        long: { kind: "shiftDown", steps: 3 },
-      },
-      {
-        channel: 2,
-        label: "Right Top Hood (A)",
-        positions: ["rightHood"],
-        short: { kind: "shiftUp", steps: 1 },
-        double: { kind: "shiftUp", steps: 2 },
-        long: { kind: "shiftUp", steps: 3 },
-      },
-      {
-        channel: 3,
-        label: "Left Sprint Button",
-        positions: ["leftSprint"],
-        short: { kind: "shiftDown", steps: 3 },
-        double: { kind: "shiftDown", steps: 3 },
-        long: { kind: "key", key: "space", count: 1 },
-      },
-      {
-        channel: 4,
-        label: "Right Sprint Button",
-        positions: ["rightSprint"],
-        short: { kind: "shiftUp", steps: 3 },
-        double: { kind: "shiftUp", steps: 3 },
-        long: { kind: "key", key: "k", count: 1 },
-      },
-    ],
+    ...createDefaultProfiles()[0],
     ...overrides,
   };
 }
@@ -159,12 +120,9 @@ describe("gesture formatting, swap, cloneConfig, and RSSI helpers", () => {
     expect(rssiToBars(-80)).toBe(2);
     expect(rssiToBars(-95)).toBe(1);
 
-    const cfg = {
-      configVersion: 1,
-      onboardingCompleted: true,
-      activeProfileId: "hood-buttons",
+    const cfg = createDefaultConfig({
       profiles: [makeProfile()],
-    } as Parameters<typeof cloneConfig>[0];
+    });
     const copy = cloneConfig(cfg);
     copy.profiles[0].name = "Mutated";
     expect(cfg.profiles[0].name).toBe("Hood Buttons");

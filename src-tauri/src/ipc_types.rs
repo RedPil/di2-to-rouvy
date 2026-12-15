@@ -32,6 +32,7 @@
 //! - `open_bluetooth_settings() -> ()`
 //! - `relaunch_as_admin() -> ()`
 //! - `quit_app() -> ()`
+//! - `hide_main_window_to_tray() -> ()`
 //! - `set_hud_visible(visible: bool) -> ()`
 //! - `set_hud_click_through(enabled: bool) -> ()`
 //! - `update_hud_appearance(scale: f64, opacity: f64) -> ()`
@@ -47,6 +48,7 @@
 //! - `target-health-changed` -> [`TargetWindowHealth`]
 //! - `hud-settings-changed`  -> [`HudSettingsPayload`]
 //! - `confirm-exit-outdoor`  -> `()`
+//! - `confirm-close-behavior` -> [`ConfirmClosePayload`]
 
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +92,7 @@ pub mod events {
     pub const TARGET_HEALTH_CHANGED: &str = "target-health-changed";
     pub const HUD_SETTINGS_CHANGED: &str = "hud-settings-changed";
     pub const CONFIRM_EXIT_OUTDOOR: &str = "confirm-exit-outdoor";
+    pub const CONFIRM_CLOSE_BEHAVIOR: &str = "confirm-close-behavior";
 }
 
 // ---------------------------------------------------------------------------
@@ -196,6 +199,16 @@ pub enum ThemePreference {
     Dark,
 }
 
+/// What happens when the user clicks the main window's close (`×`) button.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseBehavior {
+    #[default]
+    Ask,
+    MinimizeToTray,
+    Quit,
+}
+
 /// Root persisted application configuration (`config.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -233,7 +246,8 @@ pub struct AppConfig {
     pub hud_position: Option<[i32; 2]>,
     pub launch_at_startup: bool,
     pub start_minimized_to_tray: bool,
-    pub minimize_to_tray_on_close: bool,
+    #[serde(default)]
+    pub close_behavior: CloseBehavior,
     pub outdoor_restore_reminder: bool,
     pub show_sprint_shifters: bool,
     pub debug_packet_stream: bool,
@@ -269,7 +283,7 @@ impl Default for AppConfig {
             hud_position: None,
             launch_at_startup: false,
             start_minimized_to_tray: false,
-            minimize_to_tray_on_close: true,
+            close_behavior: CloseBehavior::Ask,
             outdoor_restore_reminder: true,
             show_sprint_shifters: false,
             debug_packet_stream: false,
@@ -645,6 +659,12 @@ pub struct HudSettingsPayload {
     pub click_through: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmClosePayload {
+    pub should_prompt_outdoor_exit: bool,
+}
+
 // ---------------------------------------------------------------------------
 // Self-Test, Shift Test & Diagnostic Bundle
 // ---------------------------------------------------------------------------
@@ -686,4 +706,22 @@ pub struct DiagnosticBundle {
     pub self_test: SelfTestReport,
     pub gatt_services: Vec<GattServiceDump>,
     pub recent_packets: Vec<RawPacketPayload>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_confirm_close_payload_camel_case_serialization() {
+        let payload = ConfirmClosePayload {
+            should_prompt_outdoor_exit: true,
+        };
+        let json = serde_json::to_string(&payload).expect("serialize ConfirmClosePayload");
+        assert_eq!(json, r#"{"shouldPromptOutdoorExit":true}"#);
+
+        let parsed: ConfirmClosePayload =
+            serde_json::from_str(&json).expect("deserialize ConfirmClosePayload");
+        assert_eq!(parsed, payload);
+    }
 }

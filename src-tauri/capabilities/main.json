@@ -4,9 +4,6 @@
   "description": "Capability for Di2 to ROUVY main cockpit window",
   "windows": ["main"],
   "permissions": [
-    "core:default",
-    "core:window:allow-hide",
-    "core:window:allow-show",
-    "core:window:allow-destroy"
+    "core:default"
   ]
 }

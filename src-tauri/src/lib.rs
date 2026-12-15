@@ -1,6 +1,6 @@
 //! Tauri v2 Pure Rust entrypoint for Di2 to ROUVY.
 //!
-//! Registers all 26 frozen IPC commands, single-instance focus restoration, Windows autostart
+//! Registers all 28 Tauri IPC commands, single-instance focus restoration, Windows autostart
 //! sync, system tray icon & menu, `WS_EX_NOACTIVATE` Mini-HUD styling, and background workers.
 
 pub mod ble_winrt;
@@ -20,13 +20,13 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent, Wry};
 
 use engine::BridgeEngine;
 use ipc_types::{
-    events, AppConfig, BleDeviceInfo, BridgeState, DiagnosticBundle, GattServiceDump,
-    PairDeviceResult, PressType, SelfTestReport, ShiftEventPayload, TargetWindowHealth,
-    TestShiftResult,
+    events, AppConfig, BleDeviceInfo, BridgeState, CloseBehavior, ConfirmClosePayload,
+    DiagnosticBundle, GattServiceDump, PairDeviceResult, PressType, SelfTestReport,
+    ShiftEventPayload, TargetWindowHealth, TestShiftResult,
 };
 
 // ---------------------------------------------------------------------------
-// 26 Frozen Tauri Commands (camelCase args mapped automatically by Tauri v2)
+// 28 Tauri Commands (camelCase args mapped automatically by Tauri v2)
 // ---------------------------------------------------------------------------
 
 // Lifecycle & State
@@ -228,6 +228,14 @@ async fn relaunch_as_admin(
     Ok(())
 }
 
+fn hide_main_to_tray(app: &AppHandle<Wry>, engine: &BridgeEngine) -> Result<(), String> {
+    engine.clear_echo_only_mode(app);
+    if let Some(window) = app.get_webview_window("main") {
+        window.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn quit_app(
     app: AppHandle<Wry>,
@@ -235,6 +243,14 @@ async fn quit_app(
 ) -> Result<(), String> {
     engine.shutdown_and_quit(&app).await;
     Ok(())
+}
+
+#[tauri::command]
+async fn hide_main_window_to_tray(
+    app: AppHandle<Wry>,
+    engine: State<'_, Arc<BridgeEngine>>,
+) -> Result<(), String> {
+    hide_main_to_tray(&app, &engine)
 }
 
 // Mini-HUD & Key Catalog
@@ -448,17 +464,34 @@ pub fn run() {
 
                 let app_handle = window.app_handle().clone();
                 let cfg = engine_window.get_config();
-                if cfg.minimize_to_tray_on_close {
-                    engine_window.clear_echo_only_mode(&app_handle);
-                    let _ = window.hide();
-                } else if engine_window.should_prompt_outdoor_exit() {
-                    tray::show_and_focus_main(&app_handle);
-                    let _ = app_handle.emit_to("main", events::CONFIRM_EXIT_OUTDOOR, ());
-                } else {
-                    let engine_quit = Arc::clone(&engine_window);
-                    tauri::async_runtime::spawn(async move {
-                        engine_quit.shutdown_and_quit(&app_handle).await;
-                    });
+                match cfg.close_behavior {
+                    CloseBehavior::MinimizeToTray => {
+                        if let Err(err) = hide_main_to_tray(&app_handle, &engine_window) {
+                            tracing::warn!("Failed to hide main window to tray: {err}");
+                        }
+                    }
+                    CloseBehavior::Ask => {
+                        tray::show_and_focus_main(&app_handle);
+                        let _ = app_handle.emit_to(
+                            "main",
+                            events::CONFIRM_CLOSE_BEHAVIOR,
+                            ConfirmClosePayload {
+                                should_prompt_outdoor_exit: engine_window
+                                    .should_prompt_outdoor_exit(),
+                            },
+                        );
+                    }
+                    CloseBehavior::Quit => {
+                        if engine_window.should_prompt_outdoor_exit() {
+                            tray::show_and_focus_main(&app_handle);
+                            let _ = app_handle.emit_to("main", events::CONFIRM_EXIT_OUTDOOR, ());
+                        } else {
+                            let engine_quit = Arc::clone(&engine_window);
+                            tauri::async_runtime::spawn(async move {
+                                engine_quit.shutdown_and_quit(&app_handle).await;
+                            });
+                        }
+                    }
                 }
             }
             ("hud", WindowEvent::Moved(pos)) => {
@@ -490,6 +523,7 @@ pub fn run() {
             open_bluetooth_settings,
             relaunch_as_admin,
             quit_app,
+            hide_main_window_to_tray,
             set_hud_visible,
             set_hud_click_through,
             update_hud_appearance,
