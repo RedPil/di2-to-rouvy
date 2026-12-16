@@ -19,9 +19,8 @@
         "minWidth": 780,
         "minHeight": 580,
         "resizable": true,
-        "visible": true,
-        "center": true,
-        "backgroundColor": "#F7F7F5"
+        "visible": false,
+        "center": true
       },
       {
         "label": "hud",
