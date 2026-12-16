@@ -25,8 +25,8 @@ use crate::ipc_types::{
     events, AppConfig, BleDeviceInfo, BridgeState, BridgeStatus, ButtonEventPayload,
     ConnectionInfo, DiagnosticBundle, GattServiceDump, HudSettingsPayload, PairDeviceResult,
     PairingState, PressType, RawPacketPayload, SelfTestReport, ShiftDirection, ShiftEventPayload,
-    ShiftProfile, TargetWindowHealth, TestShiftResult, DFLY_DOUBLE_PRESS, DFLY_LONG_PRESS,
-    DFLY_SHORT_PRESS, DFLY_UNMAPPED,
+    ShiftProfile, TargetWindowHealth, TestShiftResult, ThemePreference, DFLY_DOUBLE_PRESS,
+    DFLY_LONG_PRESS, DFLY_SHORT_PRESS, DFLY_UNMAPPED,
 };
 use crate::protocol::{self, ButtonEvent, DFlyStateTracker};
 use crate::tray;
@@ -543,6 +543,11 @@ impl BridgeEngine {
             || prev_cfg.rouvy_focus_guard != sanitized.rouvy_focus_guard
         {
             self.window_signal.signal(false);
+        }
+
+        // Keep native window theme and background color aligned with user preference
+        if prev_cfg.theme != sanitized.theme {
+            apply_main_window_theme(app, sanitized.theme);
         }
 
         // Only touch HUD native window properties when HUD-relevant settings actually changed
@@ -2017,6 +2022,43 @@ async fn sleep_interruptible(duration: Duration, stop_flag: &AtomicBool, stop_no
     }
 }
 
+pub(crate) fn main_window_bg_color(is_dark: bool) -> tauri::window::Color {
+    if is_dark {
+        tauri::window::Color(0x12, 0x13, 0x15, 0xFF)
+    } else {
+        tauri::window::Color(0xF7, 0xF7, 0xF5, 0xFF)
+    }
+}
+
+pub fn apply_main_window_theme(app: &AppHandle<Wry>, pref: ThemePreference) {
+    let Some(main_win) = app.get_webview_window("main") else {
+        return;
+    };
+    let is_dark = match pref {
+        ThemePreference::Dark => {
+            if let Err(err) = main_win.set_theme(Some(tauri::Theme::Dark)) {
+                tracing::warn!("Failed to set main window dark theme: {err}");
+            }
+            true
+        }
+        ThemePreference::Light => {
+            if let Err(err) = main_win.set_theme(Some(tauri::Theme::Light)) {
+                tracing::warn!("Failed to set main window light theme: {err}");
+            }
+            false
+        }
+        ThemePreference::System => {
+            if let Err(err) = main_win.set_theme(None) {
+                tracing::warn!("Failed to reset main window theme to system: {err}");
+            }
+            matches!(main_win.theme(), Ok(tauri::Theme::Dark))
+        }
+    };
+    if let Err(err) = main_win.set_background_color(Some(main_window_bg_color(is_dark))) {
+        tracing::warn!("Failed to set main window background color: {err}");
+    }
+}
+
 pub fn sync_autostart(app: &AppHandle<Wry>, enabled: bool) {
     use tauri_plugin_autostart::ManagerExt;
     let mgr = app.autolaunch();
@@ -2264,6 +2306,18 @@ mod tests {
         assert_eq!(
             compute_next_idle_disconnect_wait(10, true, false, false, ten_mins),
             Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn test_main_window_bg_color() {
+        assert_eq!(
+            main_window_bg_color(true),
+            tauri::window::Color(0x12, 0x13, 0x15, 0xFF)
+        );
+        assert_eq!(
+            main_window_bg_color(false),
+            tauri::window::Color(0xF7, 0xF7, 0xF5, 0xFF)
         );
     }
 }

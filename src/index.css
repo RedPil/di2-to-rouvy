@@ -98,6 +98,14 @@
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
 }
 
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    color-scheme: dark;
+    --bg-canvas: #121315;
+    --text-primary: #f2f2f0;
+  }
+}
+
 html.dark {
   color-scheme: dark;
 

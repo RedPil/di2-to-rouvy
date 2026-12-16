@@ -22,7 +22,7 @@ use engine::BridgeEngine;
 use ipc_types::{
     events, AppConfig, BleDeviceInfo, BridgeState, CloseBehavior, ConfirmClosePayload,
     DiagnosticBundle, GattServiceDump, PairDeviceResult, PressType, SelfTestReport,
-    ShiftEventPayload, TargetWindowHealth, TestShiftResult,
+    ShiftEventPayload, TargetWindowHealth, TestShiftResult, ThemePreference,
 };
 
 // ---------------------------------------------------------------------------
@@ -435,17 +435,23 @@ pub fn run() {
             let handle = app.handle().clone();
             let cfg = engine_setup.get_config();
 
-            // Sync Windows autostart preference
-            engine::sync_autostart(&handle, cfg.launch_at_startup);
+            // Sync Windows autostart preference off the UI setup critical path
+            let autostart_handle = handle.clone();
+            let engine_autostart = Arc::clone(&engine_setup);
+            tauri::async_runtime::spawn_blocking(move || {
+                let enabled = engine_autostart.get_config().launch_at_startup;
+                engine::sync_autostart(&autostart_handle, enabled);
+            });
 
             // Configure Mini-HUD HWND with WS_EX_NOACTIVATE + saved layout/visibility
             let _ = engine_setup.apply_hud_window_settings(&handle, &cfg);
 
-            // Hide main window on startup if launched with --minimized or user configured Start Minimized
-            if start_minimized_arg || cfg.start_minimized_to_tray {
-                if let Some(main_win) = app.get_webview_window("main") {
-                    let _ = main_win.hide();
-                }
+            // Apply native window theme & background before revealing main window (prevents white flash in dark mode)
+            engine::apply_main_window_theme(&handle, cfg.theme);
+
+            // Reveal main window unless launched with --minimized or user configured Start Minimized.
+            if !(start_minimized_arg || cfg.start_minimized_to_tray) {
+                tray::show_and_focus_main(&handle);
             }
 
             // Initialize System Tray icon & menu
@@ -490,6 +496,18 @@ pub fn run() {
                             tauri::async_runtime::spawn(async move {
                                 engine_quit.shutdown_and_quit(&app_handle).await;
                             });
+                        }
+                    }
+                }
+            }
+            ("main", WindowEvent::ThemeChanged(theme)) => {
+                if engine_window.get_config().theme == ThemePreference::System {
+                    if let Some(main_win) = window.app_handle().get_webview_window("main") {
+                        let bg = engine::main_window_bg_color(matches!(theme, tauri::Theme::Dark));
+                        if let Err(err) = main_win.set_background_color(Some(bg)) {
+                            tracing::warn!(
+                                "Failed to update main window background color on theme change: {err}"
+                            );
                         }
                     }
                 }

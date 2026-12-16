@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,7 +29,7 @@ import {
   cloneConfig,
   getActiveProfile,
 } from "./lib/helpers";
-import { applyTheme } from "./lib/theme";
+import { applyCachedTheme, applyTheme } from "./lib/theme";
 import MiniHud from "./components/MiniHud";
 import RideView, { type SequencedShiftEvent } from "./components/RideView";
 import HandlebarMapper, {
@@ -129,13 +130,15 @@ function MainApp() {
     setOutdoorExitOpen(open);
   }, []);
 
-  // Apply Light / Dark / System theme cleanly whenever config.theme changes
-  useEffect(() => {
-    return applyTheme(config?.theme ?? "system");
-  }, [config?.theme]);
+  // Apply Light / Dark / System theme synchronously before paint whenever config.theme changes
+  const themePref = config?.theme;
+  useLayoutEffect(() => {
+    if (!themePref) return applyCachedTheme();
+    return applyTheme(themePref);
+  }, [themePref]);
 
   // Hydrate initial config + bridge state (callable on Retry)
-  const loadInitialState = useCallback(async () => {
+  const loadInitialState = useCallback(async (isCancelled?: () => boolean) => {
     setStartupError(null);
     try {
       const [cfg, state, keys] = await Promise.all([
@@ -143,11 +146,13 @@ function MainApp() {
         tauri.getBridgeState(),
         tauri.getSupportedKeys().catch(() => FALLBACK_SUPPORTED_KEYS),
       ]);
+      if (isCancelled?.()) return;
       setConfig(cfg);
       setBridgeState(state);
       setSupportedKeys(keys);
       setShowWizard(!cfg.onboardingCompleted);
     } catch (err) {
+      if (isCancelled?.()) return;
       setStartupError(
         err instanceof Error
           ? err.message
@@ -243,7 +248,7 @@ function MainApp() {
       }
       unlistenFns = resolved;
 
-      await loadInitialState();
+      await loadInitialState(() => cancelled);
     };
 
     void setup();
